@@ -43,3 +43,26 @@ jobs:
           assert b"Hello, World!" in response.data, "Expected greeting was not returned"
           print("Smoke test passed: / returned 200 with 'Hello, World!'")
           PY
+
+      - name: Build Docker image
+        run: docker build --tag flask-hello-world:test .
+
+      - name: Test Docker container
+        run: |
+          docker run -d --name flask-test -p 8000:8000 flask-hello-world:test
+          ok=0
+          for i in {1..10}; do
+            if curl --fail --silent http://127.0.0.1:8000/; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          docker logs flask-test
+          docker stop flask-test
+          docker rm flask-test
+          if [ "$ok" -ne 1 ]; then
+            echo "Docker container did not respond correctly"
+            exit 1
+          fi
+          echo "Docker container test passed"
