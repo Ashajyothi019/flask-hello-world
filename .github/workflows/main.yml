@@ -66,3 +66,121 @@ jobs:
             exit 1
           fi
           echo "Docker container test passed"
+
+      - name: Ensure DockerHub repository exists and is public
+        if: github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          username = os.environ["DOCKERHUB_USERNAME"]
+          token = os.environ["DOCKERHUB_TOKEN"]
+          repo = "flask-hello-world"
+
+          def request(url, method="GET", payload=None, bearer=None):
+              data = None if payload is None else json.dumps(payload).encode("utf-8")
+              headers = {"Accept": "application/json", "Content-Type": "application/json"}
+              if bearer:
+                  headers["Authorization"] = f"Bearer {bearer}"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req) as response:
+                      body = response.read().decode("utf-8")
+                      return response.status, json.loads(body) if body else {}
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8")
+                  try:
+                      parsed = json.loads(body)
+                  except json.JSONDecodeError:
+                      parsed = {"message": body}
+                  return error.code, parsed
+
+          status, auth = request(
+              "https://hub.docker.com/v2/auth/token",
+              "POST",
+              {"identifier": username, "secret": token},
+          )
+          if status != 200:
+              raise SystemExit(f"DockerHub authentication failed: {status} {auth}")
+          access_token = auth["access_token"]
+
+          payload = {
+              "name": repo,
+              "namespace": username,
+              "description": "Simple Flask application for DevOps assignment",
+              "is_private": False,
+              "registry": "docker.io",
+          }
+          status, result = request(
+              f"https://hub.docker.com/v2/namespaces/{username}/repositories",
+              "POST",
+              payload,
+              access_token,
+          )
+
+          if status == 201:
+              print(f"Created public DockerHub repository: {username}/{repo}")
+          elif status in (400, 409):
+              print("Repository already exists; checking visibility...")
+              status, info = request(
+                  f"https://hub.docker.com/v2/namespaces/{username}/repositories/{repo}",
+                  bearer=access_token,
+              )
+              if status != 200:
+                  raise SystemExit(f"Could not read repository: {status} {info}")
+              if info.get("is_private"):
+                  print("Repository is private; attempting to make it public...")
+                  status, update = request(
+                      f"https://hub.docker.com/v2/repositories/{username}/{repo}/",
+                      "PATCH",
+                      {"is_private": False},
+                      access_token,
+                  )
+                  if status not in (200, 204):
+                      raise SystemExit(
+                          f"Could not make repository public: {status} {update}"
+                      )
+                  print("Repository is now public.")
+              else:
+                  print("Repository is already public.")
+          else:
+              raise SystemExit(f"Could not create repository: {status} {result}")
+
+          status, public_info = request(
+              f"https://hub.docker.com/v2/repositories/{username}/{repo}/"
+          )
+          if status != 200:
+              raise SystemExit(
+                  f"Repository is not publicly visible: {status} {public_info}"
+              )
+          print("Public DockerHub repository verification passed.")
+          PY
+
+      - name: Log in to DockerHub
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tag Docker image
+        if: github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker tag flask-hello-world:test "$DOCKERHUB_USERNAME/flask-hello-world:latest"
+          docker tag flask-hello-world:test "$DOCKERHUB_USERNAME/flask-hello-world:${GITHUB_SHA}"
+
+      - name: Push Docker image to DockerHub
+        if: github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker push "$DOCKERHUB_USERNAME/flask-hello-world:latest"
+          docker push "$DOCKERHUB_USERNAME/flask-hello-world:${GITHUB_SHA}"
